@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use LExport, please cite the article below."
+title: LExport
+type: software
+license: MIT
+authors:
+  - family-names: Meroni
+    given-names: Fabio
+  - family-names: François
+    given-names: Alexandre
+preferred-citation:
+  type: article
+  authors:
+    - family-names: Meroni
+      given-names: Fabio
+    - family-names: François
+      given-names: Alexandre
+  title: "Human-friendly and machine-ready: Dual-purpose XML architectures for electronic dictionaries"
+  journal: International Journal of Lexicography
+  volume: 40
+  issue: 1
+  status: in-press

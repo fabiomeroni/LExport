@@ -130,7 +130,7 @@ def render_examples(sense_elem, lemma_base, cfg):
             tr_text = ""
         if link:
             lines.append(f"#*: {get_corpus_citation(link, sources, id_regex)}")
-        lines.append(f"#*: {bold_lemma(src_text, lemma_base)}")
+        lines.append(f"#*: ''{bold_lemma(src_text, lemma_base)}''")
         if tr_text:
             lines.append(f"#*: {tr_text}")
     return "\n".join(lines)

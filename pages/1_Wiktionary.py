@@ -8,7 +8,7 @@ from lp_utils import (
     wizard_progress, nav_buttons, collect_child_tags, get_unique_text_values,
     get_unique_attr_values, sample_entries, find_text, get_elem_plain_text,
     collect_corpus_ids, ensure_period, close_unbalanced, bold_lemma,
-    normalize_lemma, to_relative_xpath, validate_field_coverage,
+    normalize_lemma, to_relative_xpath, fill_link_pattern, validate_field_coverage,
     render_coverage_report, iter_path, get_field_value, get_unique_field_values,
     collect_element_attrs, parse_field_spec, coverage_panel,
     value_at, values_at, path_picker, lang_filter_ui, norm_spec, rules_editor,
@@ -58,6 +58,8 @@ WIKT_DEFAULTS = {
     "wikt_ex_translation_lang_value": "",
     "wikt_ex_tr_lang_attr": "",
     "wikt_ex_require_link": False,
+    "wikt_link_pattern": "",
+    "wikt_homonym_path": "",
     "wikt_corpus_id_regex": "",
     "wikt_rel_path": "",
     "wikt_rel_resolve_guid": False,
@@ -258,7 +260,8 @@ def run_conversion(root, cfg):
                 else:
                     parts.append(f"from {{{{inh|{lang_code}|{code}|{form}{t_arg}}}}}")
             elif form:
-                parts.append(f"from {lang_raw + ' ' if lang_raw else ''}{{{{m|und|{form}{t_arg}}}}}")
+                label = (m.get("name") or "").strip() or lang_raw
+                parts.append(f"from {label + ' ' if label else ''}{{{{m|und|{form}{t_arg}}}}}")
             elif code and rel == "bor":
                 parts.append(f"borrowed from {{{{bor|{lang_code}|{code}}}}}")
             elif lang_raw:
@@ -272,11 +275,24 @@ def run_conversion(root, cfg):
         return f"# {lb}{gloss}" + ("\n" + ex if ex else "")
 
     # placeholders {lemma}, {base}, {lang_code}; {base} falls back to {lemma}
-    def build_references_section(lemma, base):
+    link_pattern = cfg.get("wikt_link_pattern", "")
+    homonym_path = cfg.get("wikt_homonym_path", "")
+
+    def entry_link(entry, form, citation):
+        if not link_pattern or not form:
+            return ""
+        return fill_link_pattern(link_pattern, {
+            "form": form, "citation": citation,
+            "homonym": value_at(entry, homonym_path) if homonym_path else "",
+            "first_letter": form[0].lower(), "lang_code": lang_code,
+        })
+
+    def build_references_section(lemma, base, link=""):
         fields = {
             "{lemma}": lemma,
             "{base}": base if base else lemma,
             "{lang_code}": lang_code,
+            "{link}": link,
         }
         lines = []
         for ref in ref_templates:
@@ -333,6 +349,7 @@ def run_conversion(root, cfg):
                     break
 
         base = lemma_base if has_det else None
+        link = entry_link(entry, lemma, citation)
 
         verb_senses    = []
         verb_synonyms  = []
@@ -416,7 +433,7 @@ def run_conversion(root, cfg):
             page = write_pos_sections(page, verb_senses, other_groups, lang_code)
             page += rel_blocks(verb_synonyms, verb_antonyms)
             if page.strip():
-                page += build_references_section(lemma, base)
+                page += build_references_section(lemma, base, link)
                 out.write(page + SEP)
 
             # prefixed form page
@@ -427,7 +444,7 @@ def run_conversion(root, cfg):
                 + f"===Noun===\n{{{{head|{lang_code}|noun form}}}}\n\n"
                 + f"# {{{{form of|{lang_code}|{det_label}|{base}}}}}\n\n"
             )
-            det_page += build_references_section(lemma, base)
+            det_page += build_references_section(lemma, base, link)
             out.write(det_page + SEP)
 
         # Regular page
@@ -438,7 +455,7 @@ def run_conversion(root, cfg):
             page = write_pos_sections(page, verb_senses, other_groups, lang_code)
             page += rel_blocks(verb_synonyms, verb_antonyms)
             if page.strip():
-                page += build_references_section(lemma, None)
+                page += build_references_section(lemma, None, link)
                 out.write(page + SEP)
 
     return out.getvalue()
@@ -778,13 +795,13 @@ elif step == 6:
                 "and the relation it bears to the headword. LExport then writes "
                 "`{{inh}}`, `{{bor}}`, `{{der}}` or `{{cog}}` accordingly. "
                 "Values left without a code are rendered as a generic mention, "
-                "`{{m|und|...}}`, to be completed by hand."
+                "`{{m|und|...}}`, after the display name if one is given."
             )
             _rel_opts = {"inh": "inherited ({{inh}})", "bor": "borrowed ({{bor}})",
                          "der": "derived ({{der}})", "cog": "cognate ({{cog}})"}
             _emap = dict(st.session_state.wikt_etym_lang_map)
             for i, v in enumerate(sorted(_lang_vals)):
-                c1, c2, c3 = st.columns([2, 3, 3])
+                c1, c2, c3, c4 = st.columns([2, 2, 3, 3])
                 with c1:
                     st.markdown(f"**`{v}`**")
                 with c2:
@@ -796,7 +813,11 @@ elif step == 6:
                     rel = st.selectbox("Relation", list(_rel_opts), format_func=_rel_opts.get,
                                        index=list(_rel_opts).index(_cur) if _cur in _rel_opts else 0,
                                        key=f"wikt_etym_rel_{i}", label_visibility="collapsed")
-                _emap[v] = {"code": code.strip(), "rel": rel}
+                with c4:
+                    name = st.text_input("Display name", value=_emap.get(v, {}).get("name", ""),
+                                         key=f"wikt_etym_name_{i}", label_visibility="collapsed",
+                                         placeholder="Display name (no code)")
+                _emap[v] = {"code": code.strip(), "rel": rel, "name": name.strip()}
             st.session_state.wikt_etym_lang_map = _emap
 
     nav_buttons("wikt_step", len(STEPS))
@@ -850,8 +871,30 @@ elif step == 8:
         "Each row is rendered as its own `*` bullet line. Use `{lemma}` for the "
         "entry headword and `{base}` for the base form of a prefixed citation form "
         "(falls back to `{lemma}` when there is no base form). `{lang_code}` "
-        "inserts the language code from Step 1."
+        "inserts the language code from Step 1, and `{link}` the link to the entry "
+        "defined below."
     )
+
+    child_tags = collect_child_tags(root, st.session_state.wikt_entry_tag)
+    tag_selector("Homonym number (optional)", "wikt_homonym_path", child_tags, allow_none=True)
+    st.session_state.wikt_link_pattern = st.text_input(
+        "Link to each entry (optional)", value=st.session_state.wikt_link_pattern,
+        placeholder="e.g. https://example.org/dictionary/{first_letter:raw}.htm#{form}",
+        help="Placeholders: {form} (headword as written in the XML), {citation}, "
+             "{homonym}, {first_letter}, {lang_code}. Values are URL-encoded unless "
+             "written {name:raw}. <<...>> is left out when one of its placeholders "
+             "is empty, e.g. #{form}<<-{homonym}>>.")
+    if st.session_state.wikt_link_pattern:
+        _e0 = next(root.iter(st.session_state.wikt_entry_tag), None)
+        if _e0 is not None:
+            _f = value_at(_e0, st.session_state.wikt_lemma_path)
+            _h = (value_at(_e0, st.session_state.wikt_homonym_path)
+                  if st.session_state.wikt_homonym_path else "")
+            st.caption("Example: `" + fill_link_pattern(st.session_state.wikt_link_pattern, {
+                "form": _f, "citation": "", "homonym": _h,
+                "first_letter": _f[:1].lower(),
+                "lang_code": st.session_state.wikt_lang_code,
+            }) + "`")
 
     if not st.session_state.get("wikt_reference_templates"):
         default_code = st.session_state.wikt_lang_code or "lang_code"
@@ -901,6 +944,7 @@ elif step == 8:
             "{lemma}": "example",
             "{base}": "example",
             "{lang_code}": st.session_state.wikt_lang_code or "lang_code",
+            "{link}": "https://example.org/entry",
         }
         preview_lines = []
         for ref in templates:

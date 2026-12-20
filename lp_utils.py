@@ -663,11 +663,37 @@ def close_unbalanced(text, o, c):
     return text + c * diff if diff > 0 else text
 
 
+# Bold the headword as a whole word, else a reduplicated form of it (leplep, wuwuh, nonon).
+# A prefix (a-) may be followed by letters, a suffix (-ga) preceded by them.
 def bold_lemma(text, base):
-    if not base:
+    form = (base or "").strip("-")
+    if not form:
         return text
-    return re.sub(re.escape(base), lambda m: f"'''{m.group()}'''",
-                  text, count=1, flags=re.IGNORECASE)
+    letter = r"[^\W\d_\u2080-\u2089]|[\u0300-\u036f]"
+    left = f"(?<!{letter})"
+    right = f"(?!{letter})"
+    patterns = [left + re.escape(form) + right]
+    # affixes: first as written after/before a hyphen, then anywhere in a word
+    if base.startswith("-"):
+        patterns = [f"(?<=-){re.escape(form)}{right}", re.escape(form) + right]
+    elif base.endswith("-"):
+        patterns = [f"{left}{re.escape(form)}(?=-)", left + re.escape(form)]
+    for pat in patterns:
+        bolded, n = re.subn(pat, lambda m: f"'''{m.group()}'''",
+                            text, count=1, flags=re.IGNORECASE)
+        if n:
+            return bolded
+    if base != form:
+        return text
+    f = form.lower()
+    for m in re.finditer(f"(?:{letter})+", text):
+        w = m.group().lower()
+        extra = len(w) - len(f)
+        if 0 < extra <= len(f) and (
+                (w.endswith(f) and f.startswith(w[:extra])) or
+                (w.startswith(f) and f.endswith(w[-extra:]))):
+            return text[:m.start()] + f"'''{m.group()}'''" + text[m.end():]
+    return text
 
 
 def normalize_lemma(text, pairs=""):

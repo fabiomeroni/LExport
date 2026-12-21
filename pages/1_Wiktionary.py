@@ -33,6 +33,8 @@ WIKT_DEFAULTS = {
     "wikt_det_prefixes": "",
     "wikt_form_ignore": "",
     "wikt_det_label": "",
+    "wikt_det_ipa_prefixes": "",
+    "wikt_stem_ipa_rules": "",
     "wikt_pos_path": "",
     "wikt_pos_attr": "",
     "wikt_group_path": "",
@@ -287,7 +289,7 @@ def run_conversion(root, cfg):
             "first_letter": form[0].lower(), "lang_code": lang_code,
         })
 
-    def build_references_section(lemma, base, link=""):
+    def ref_lines(lemma, base, link=""):
         fields = {
             "{lemma}": lemma,
             "{base}": base if base else lemma,
@@ -305,9 +307,7 @@ def run_conversion(root, cfg):
             for placeholder, value in fields.items():
                 rendered = rendered.replace(placeholder, value)
             lines.append(f"* {rendered}")
-        if not lines:
-            return ""
-        return "===References===\n" + "\n".join(lines) + "\n"
+        return lines
 
     def write_pos_sections(page, verb_senses, other_groups, lang_code):
         if verb_senses:
@@ -329,6 +329,60 @@ def run_conversion(root, cfg):
         return page
 
     SEP = "\n" + "=" * 80 + "\n\n"
+
+    # IPA of each prefix, stripped from the IPA of a prefixed form to get the stem's
+    ipa_prefixes = {}
+    for line in cfg.get("wikt_det_ipa_prefixes", "").splitlines():
+        if "=>" in line:
+            a, b = line.split("=>", 1)
+            ipa_prefixes[a.strip()] = b.strip()
+    stem_ipa_rules = parse_rules(cfg.get("wikt_stem_ipa_rules", ""))
+
+    def pron_block(ipa_str, level=3):
+        if not ipa_str:
+            return ""
+        eq = "=" * level
+        return f"{eq}Pronunciation{eq}\n* {{{{IPA|{lang_code}|/{ipa_str}/}}}}\n\n"
+
+    def rel_blocks(syns, ants):
+        s = ""
+        if syns:
+            s += "===Synonyms===\n" + ", ".join(f"{{{{l|{lang_code}|{x}}}}}" for x in sorted(set(syns))) + "\n\n"
+        if ants:
+            s += "===Antonyms===\n" + ", ".join(f"{{{{l|{lang_code}|{x}}}}}" for x in sorted(set(ants))) + "\n\n"
+        return s
+
+    def one_level_down(text):
+        return re.sub(r"(?m)^(=+)([^=\n].*?)(=+)$", r"=\1\2\3=", text)
+
+    # Homonyms share a page: one Pronunciation if they agree, and
+    # Etymology 1, 2... when they have etymologies or different pronunciations
+    def render_page(members):
+        parts = list(dict.fromkeys((ipa_, etym_, body_) for ipa_, etym_, body_, _ in members))
+        refs = list(dict.fromkeys(r for *_, lines in members for r in lines))
+        prons = list(dict.fromkeys(ipa_ for ipa_, _, _ in parts if ipa_))
+        page = f"=={lang_name}==\n\n"
+        if len(prons) <= 1 and (len(parts) == 1 or not any(e for _, e, _ in parts)):
+            page += pron_block(prons[0] if prons else "")
+            if parts[0][1]:
+                page += f"===Etymology===\n{parts[0][1]}\n\n"
+            page += "".join(body_ for _, _, body_ in parts)
+        else:
+            if len(prons) == 1:
+                page += pron_block(prons[0])
+            for n, (ipa_, etym_, body_) in enumerate(parts, 1):
+                page += f"===Etymology {n}===\n" + (f"{etym_}\n\n" if etym_ else "\n")
+                if len(prons) > 1:
+                    page += pron_block(ipa_, 4)
+                page += one_level_down(body_)
+        if refs:
+            page += "===References===\n" + "\n".join(refs) + "\n"
+        return page
+
+    pages = {}
+
+    def add_page(title, *member):
+        pages.setdefault(title, []).append(member)
 
     for entry in root.iter(entry_tag):
         lemma = value_at(entry, lemma_path)
@@ -411,52 +465,31 @@ def run_conversion(root, cfg):
                     verb_antonyms.append(tgt)
 
         etym = build_etymology(entry)
+        body = (write_pos_sections("", verb_senses, other_groups, lang_code)
+                + rel_blocks(verb_synonyms, verb_antonyms))
 
-        def pron_block(ipa_str):
-            if not ipa_str:
-                return ""
-            return f"===Pronunciation===\n* {{{{IPA|{lang_code}|/{ipa_str}/}}}}\n\n"
-
-        def rel_blocks(syns, ants):
-            s = ""
-            if syns:
-                s += "===Synonyms===\n" + ", ".join(f"{{{{l|{lang_code}|{x}}}}}" for x in sorted(set(syns))) + "\n\n"
-            if ants:
-                s += "===Antonyms===\n" + ", ".join(f"{{{{l|{lang_code}|{x}}}}}" for x in sorted(set(ants))) + "\n\n"
-            return s
-
-        # Base form page
         if has_det:
-            page = f"=={lang_name}==\n\n" + pron_block(ipa)
-            if etym:
-                page += f"===Etymology===\n{etym}\n\n"
-            page = write_pos_sections(page, verb_senses, other_groups, lang_code)
-            page += rel_blocks(verb_synonyms, verb_antonyms)
-            if page.strip():
-                page += build_references_section(lemma, base, link)
-                out.write(page + SEP)
-
-            # prefixed form page
-            det_page = (
-                f"=={lang_name}==\n\n"
-                + pron_block(ipa)
-                + f"===Etymology===\nFrom {{{{affix|{lang_code}|{det_prefix}|{base}}}}}.\n\n"
-                + f"===Noun===\n{{{{head|{lang_code}|noun form}}}}\n\n"
-                + f"# {{{{form of|{lang_code}|{det_label}|{base}}}}}\n\n"
-            )
-            det_page += build_references_section(lemma, base, link)
-            out.write(det_page + SEP)
-
-        # Regular page
+            # a stem whose written form was unwrapped (b[a]lak) is not the prefixed
+            # form minus its prefix: spell it out with the rules, or give no IPA
+            ipa_prefix = ipa_prefixes.get(det_prefix, "")
+            if lemma != lemma_base:
+                stem_ipa = apply_rules(lemma_base, stem_ipa_rules) if stem_ipa_rules else ""
+            elif ipa_prefix and ipa.startswith(ipa_prefix):
+                stem_ipa = ipa[len(ipa_prefix):]
+            else:
+                stem_ipa = ipa
+            refs = ref_lines(lemma, base, link)
+            add_page(lemma_base, stem_ipa, etym, body, refs)
+            add_page(citation.lstrip(form_ignore), ipa,
+                     f"From {{{{affix|{lang_code}|{det_prefix}|{base}}}}}.",
+                     f"===Noun===\n{{{{head|{lang_code}|noun form}}}}\n\n"
+                     f"# {{{{form of|{lang_code}|{det_label}|{base}}}}}\n\n",
+                     refs)
         else:
-            page = f"=={lang_name}==\n\n" + pron_block(ipa)
-            if etym:
-                page += f"===Etymology===\n{etym}\n\n"
-            page = write_pos_sections(page, verb_senses, other_groups, lang_code)
-            page += rel_blocks(verb_synonyms, verb_antonyms)
-            if page.strip():
-                page += build_references_section(lemma, None, link)
-                out.write(page + SEP)
+            add_page(lemma_base, ipa, etym, body, ref_lines(lemma, None, link))
+
+    for members in pages.values():
+        out.write(render_page(members) + SEP)
 
     return out.getvalue()
 
@@ -537,6 +570,20 @@ elif step == 1:
             st.session_state.wikt_det_label = st.text_input(
                 "Label of the prefixed form (in {{form of}})",
                 value=st.session_state.wikt_det_label, placeholder="Prefixed form")
+        if st.session_state.wikt_ipa_path:
+            st.session_state.wikt_det_ipa_prefixes = st.text_area(
+                "IPA of each prefix (one per line, e.g. ne- => nɛ)",
+                value=st.session_state.wikt_det_ipa_prefixes,
+                help="Removed from the start of the IPA of a prefixed form, "
+                     "to give the pronunciation of the stem on its own page.")
+            if st.session_state.wikt_lemma_unwrap:
+                rules_editor(
+                    "Spelling to IPA, for stems that change after a prefix (optional)",
+                    "wikt_stem_ipa_rules",
+                    help_text="Used for headwords with unwrapped segments, e.g. b[a]lak "
+                              "against na-mlak, whose stem cannot be read off the prefixed "
+                              "form. Without rules, such stems get no pronunciation.",
+                    placeholder="e.g. e => ɛ")
 
     nav_buttons("wikt_step", len(STEPS))
 

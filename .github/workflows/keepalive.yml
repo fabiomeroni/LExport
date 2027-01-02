@@ -1,11 +1,11 @@
-# Streamlit-App-KeepAlive is originally provided by ToroData: visit https://github.com/ToroData/Streamlit-App-KeepAlive
+# Based on ToroData's Streamlit-App-KeepAlive: https://github.com/ToroData/Streamlit-App-KeepAlive
 
 name: Keep Streamlit App Alive
 
 on:
   schedule:
-    - cron: '0 */8 * * *'
-  workflow_dispatch:         
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
 
 jobs:
   ping:
@@ -22,7 +22,7 @@ jobs:
 
       - name: Visit the app
         env:
-          APP_URL: https://lexport-anonymous.streamlit.app/
+          APP_URL: https://lexport.streamlit.app/
         run: |
           python - <<'EOF'
           import os
@@ -31,15 +31,30 @@ jobs:
           with sync_playwright() as p:
               browser = p.chromium.launch()
               page = browser.new_page()
-              page.goto(os.environ["APP_URL"], wait_until="domcontentloaded")
+              page.goto(os.environ["APP_URL"], wait_until="domcontentloaded", timeout=60000)
               page.wait_for_timeout(10000)
-              # Wake it up if it was already asleep
+
               btn = page.get_by_role("button", name="Yes, get this app back up!")
               if btn.count() > 0:
                   btn.first.click()
-                  page.wait_for_timeout(30000)
                   print("App was asleep: wake-up clicked")
+                  page.wait_for_timeout(60000)
+
+              # The app runs inside an iframe: only a rendered title counts as a real visit,
+              # otherwise the job fails and GitHub sends an email
+              for _ in range(12):
+                  if any(f.get_by_text("LExport", exact=True).count() for f in page.frames):
+                      print("App is up")
+                      break
+                  page.wait_for_timeout(10000)
               else:
-                  print("App was awake")
+                  page.screenshot(path="app.png", full_page=True)
+                  raise SystemExit("The app did not load: " + page.url)
               browser.close()
           EOF
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: screenshot
+          path: app.png
